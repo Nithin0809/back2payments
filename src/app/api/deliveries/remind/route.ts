@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { getEffectiveAccountEntitlements } from "@/lib/entitlements";
+import { asArray } from "@/lib/utils";
 
 const schema = z.object({ project_id: z.uuid() });
 
@@ -12,16 +14,16 @@ export async function POST(request: Request) {
   const parsed = schema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "Delivery details are invalid." }, { status: 400 });
   const admin = createAdminClient();
-  const [{ data: profile }, { data: project }] = await Promise.all([
-    admin.from("freelancer_profiles").select("plan").eq("user_id", user.id).maybeSingle(),
-    admin.from("projects").select("id,title,price,currency,client_email,owner_id,payment_requests(status)").eq("id", parsed.data.project_id).eq("owner_id", user.id).maybeSingle(),
+  const [{ profile, plan }, { data: project }] = await Promise.all([
+    getEffectiveAccountEntitlements(admin, user.id),
+    admin.from("projects").select("id,title,price,currency,client_email,owner_id,payment_requests(status,payment_submissions(status))").eq("id", parsed.data.project_id).eq("owner_id", user.id).maybeSingle(),
   ]);
   if (!profile || !project) return NextResponse.json({ error: "Delivery not found." }, { status: 404 });
-  const { data: plan } = await admin.from("subscription_plans").select("payment_reminders").eq("plan_key", profile.plan).eq("is_active", true).maybeSingle();
-  if (!plan?.payment_reminders) return NextResponse.json({ error: "Payment reminders require Starter or higher." }, { status: 403 });
+  if (!plan?.payment_reminders) return NextResponse.json({ error: "Payment reminders require an active Starter or higher plan." }, { status: 403 });
   if (!project.client_email) return NextResponse.json({ error: "Add the client's email to this delivery before sending a reminder." }, { status: 400 });
-  const requests = Array.isArray(project.payment_requests) ? project.payment_requests : project.payment_requests ? [project.payment_requests] : [];
-  if (requests.some((item) => item.status === "approved")) return NextResponse.json({ error: "Payment is already approved for this delivery." }, { status: 409 });
+  const requests = asArray(project.payment_requests as { status: string; payment_submissions?: { status: string }[] | { status: string } | null } | { status: string; payment_submissions?: { status: string }[] | { status: string } | null }[] | null);
+  const isApproved = requests.some((item) => item.status === "closed" || asArray(item.payment_submissions).some((sub) => sub.status === "approved"));
+  if (isApproved) return NextResponse.json({ error: "Payment is already approved for this delivery." }, { status: 409 });
   const apiKey = process.env.RESEND_API_KEY;
   const from = process.env.EMAIL_FROM;
   if (!apiKey || !from) return NextResponse.json({ error: "Payment reminder email is not configured yet. Set RESEND_API_KEY and EMAIL_FROM." }, { status: 503 });

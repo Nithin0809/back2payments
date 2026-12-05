@@ -209,7 +209,7 @@ export default function DeliveryForm({maxFileSizeBytes,maxLinkExpiryDays,downloa
           if (allocationResponse.ok) {
             if (allocation.provider === "r2") await uploadDirectToR2(allocation, preview);
             else {
-              const put = await supabase.storage.from("previews").upload(allocation.storage_path, preview, { contentType: "image/jpeg", upsert: false });
+              const put = await supabase.storage.from("previews").upload(allocation.storage_path, preview, { contentType: preview.type || "image/jpeg", upsert: false });
               if (put.error) throw put.error;
             }
             await fetch("/api/deliveries/files/preview", {

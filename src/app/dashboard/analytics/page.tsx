@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { requireUser } from "@/lib/auth";
+import { getEffectiveAccountEntitlements } from "@/lib/entitlements";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { formatMoney } from "@/lib/utils";
 import { asArray } from "@/lib/utils";
 
@@ -8,13 +10,12 @@ type RequestItem = { payment_submissions: Submission[] | null };
 
 export default async function Analytics() {
   const { supabase, user } = await requireUser();
-  const [{ data: profile }, { data: projects, error: projectsError }] = await Promise.all([
-    supabase.from("freelancer_profiles").select("plan").eq("user_id", user.id).maybeSingle(),
+  const admin = createAdminClient();
+  const [{ effectivePlanKey: planKey, plan }, { data: projects, error: projectsError }] = await Promise.all([
+    getEffectiveAccountEntitlements(admin, user.id),
     supabase.from("projects").select("id,title,price,currency,created_at,payment_requests(payment_submissions(status))").eq("owner_id", user.id).order("created_at", { ascending: false }),
   ]);
-  const planKey = profile?.plan || "free";
-  const { data: plan } = await supabase.from("subscription_plans").select("analytics_tier,client_activity").eq("plan_key", planKey).maybeSingle();
-  if (planKey === "free" || !plan || plan.analytics_tier === "basic" && planKey === "free") {
+  if (planKey === "free" || !plan || (plan.analytics_tier === "basic" && planKey === "free")) {
     return <main className="content"><div className="pagehead"><div><h1>Analytics</h1><p>Upgrade to Starter to see real earnings, client views, payment submissions, and download activity.</p></div></div><section className="panel"><h2>Analytics are included from Starter</h2><p className="panel-sub">Your event data is stored; the analytics dashboard unlocks with a plan that includes earnings analytics.</p><Link className="btn btn-primary" href="/dashboard/billing">View plans</Link></section></main>;
   }
   const projectRows = projects || [];

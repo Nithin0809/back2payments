@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import type { SupabaseClient } from "@supabase/supabase-js";
 
 export const PAID_PLANS = {
   starter: { name: "Starter", monthlyPriceInr: 199, storageLimitBytes: 50_000_000_000, envKey: "RAZORPAY_STARTER_PLAN_ID" },
@@ -9,6 +10,35 @@ export type PaidPlanKey = keyof typeof PAID_PLANS;
 
 export function getRazorpayPlanId(planKey: PaidPlanKey) {
   return process.env[PAID_PLANS[planKey].envKey]?.trim() || null;
+}
+
+export type ResolvedPaidPlan = {
+  planKey: PaidPlanKey;
+  name: string;
+  monthlyPriceInr: number;
+  storageLimitBytes: number;
+  razorpayPlanId: string | null;
+};
+
+export async function getPaidPlanConfig(admin: SupabaseClient, planKey: PaidPlanKey): Promise<ResolvedPaidPlan | null> {
+  const { data: row } = await admin
+    .from("subscription_plans")
+    .select("plan_key,name,monthly_price_inr,storage_limit_bytes,is_active,is_custom,razorpay_plan_id")
+    .eq("plan_key", planKey)
+    .maybeSingle();
+  if (!row?.is_active || row.is_custom) return null;
+  const monthlyPriceInr = Number(row.monthly_price_inr);
+  const storageLimitBytes = Number(row.storage_limit_bytes);
+  if (!Number.isFinite(monthlyPriceInr) || monthlyPriceInr <= 0 || !Number.isFinite(storageLimitBytes) || storageLimitBytes <= 0) {
+    return null;
+  }
+  return {
+    planKey,
+    name: row.name || PAID_PLANS[planKey].name,
+    monthlyPriceInr,
+    storageLimitBytes,
+    razorpayPlanId: getRazorpayPlanId(planKey) || row.razorpay_plan_id?.trim() || null,
+  };
 }
 
 export function getRazorpayCredentials() {

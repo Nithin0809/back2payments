@@ -7,7 +7,20 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { signPrivateObject } from "@/lib/storage";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+export const maxDuration = 300;
 const schema = z.object({ token: z.string().min(30).max(100), file_id: z.uuid(), access_code: z.string().max(128).optional() });
+
+function isCompleteTransfer(upstreamStatus: number, requestRange: string | null, contentRange: string | null, bytesSent: number) {
+  if (!requestRange || upstreamStatus === 200) return true;
+  if (upstreamStatus !== 206 || !contentRange) return false;
+  const match = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(contentRange.trim());
+  if (!match) return false;
+  const start = Number(match[1]);
+  const end = Number(match[2]);
+  const total = Number(match[3]);
+  return start === 0 && end + 1 === total && bytesSent >= total;
+}
 
 export async function POST(request: Request) {
   const body = schema.safeParse(await request.json().catch(() => null));
@@ -24,6 +37,13 @@ export async function POST(request: Request) {
   if (!asArray(project.payment_requests).some((item) => asArray(item.payment_submissions).some((submission) => submission.status === "approved"))) return NextResponse.json({ error: "The freelancer has not confirmed payment yet." }, { status: 403 });
   const file = project.files.find((item) => item.id === body.data.file_id);
   if (!file) return NextResponse.json({ error: "File not found." }, { status: 404 });
+  if (project.download_limit !== null && project.download_limit !== undefined) {
+    const { count } = await admin.from("downloads").select("id", { count: "exact", head: true })
+      .eq("project_id", link.project_id).in("status", ["started", "completed", "interrupted", "partial"]);
+    if ((count || 0) >= project.download_limit) {
+      return NextResponse.json({ error: "This delivery has reached its download limit." }, { status: 429 });
+    }
+  }
   const grant = randomBytes(32).toString("base64url");
   const { error } = await admin.from("downloads").insert({ project_id: link.project_id, file_id: file.id, delivery_link_id: link.id, status: "authorized", grant_hash: tokenHash(grant), expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString() });
   if (error) return NextResponse.json({ error: "Could not prepare a secure download." }, { status: 500 });
@@ -51,13 +71,14 @@ export async function GET(request: Request) {
 
   const file = download.files as unknown as { name: string; storage_path: string; mime_type: string };
   try {
-    const signedUrl = await signPrivateObject(file.storage_path, "originals", 60, file.name);
+    const signedUrl = await signPrivateObject(file.storage_path, "originals", 300, file.name);
     const range = request.headers.get("range");
-    const upstream = await fetch(signedUrl, { headers: range ? { range } : undefined, cache: "no-store" });
+    const upstream = await fetch(signedUrl, { headers: range ? { range } : undefined, signal: request.signal, cache: "no-store" });
     if (!upstream.ok || !upstream.body) {
       await admin.from("downloads").update({ status: "failed", failure_reason: `Storage returned HTTP ${upstream.status}` }).eq("id", download.id);
       return NextResponse.json({ error: `Private storage returned HTTP ${upstream.status} while opening the file.` }, { status: 502 });
     }
+    const contentRange = upstream.headers.get("content-range");
     let bytesSent = 0;
     const reader = upstream.body.getReader();
     const stream = new ReadableStream<Uint8Array>({
@@ -65,7 +86,7 @@ export async function GET(request: Request) {
         try {
           const result = await reader.read();
           if (result.done) {
-            const complete = !range;
+            const complete = isCompleteTransfer(upstream.status, range, contentRange, bytesSent);
             await admin.from("downloads").update({ status: complete ? "completed" : "partial", completed_at: complete ? new Date().toISOString() : null, bytes_sent: bytesSent }).eq("id", download.id);
             if (complete) await admin.from("client_activity_events").insert({ project_id: download.project_id, delivery_link_id: download.delivery_link_id, event_type: "download_completed", metadata: { file_id: download.file_id, bytes_sent: bytesSent } });
             controller.close();
@@ -79,8 +100,12 @@ export async function GET(request: Request) {
         }
       },
       async cancel() {
-        await reader.cancel();
-        await admin.from("downloads").update({ status: "interrupted", bytes_sent: bytesSent }).eq("id", download.id);
+        await reader.cancel().catch(() => undefined);
+        try {
+          await admin.from("downloads").update({ status: "interrupted", bytes_sent: bytesSent }).eq("id", download.id);
+        } catch {
+          // Ignore stream-cancel telemetry failure after client disconnect.
+        }
       },
     });
     const headers = new Headers({ "content-type": upstream.headers.get("content-type") || file.mime_type || "application/octet-stream", "cache-control": "private, no-store", "x-content-type-options": "nosniff", "content-disposition": upstream.headers.get("content-disposition") || `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}` });

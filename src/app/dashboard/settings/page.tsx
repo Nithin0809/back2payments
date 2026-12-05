@@ -3,6 +3,7 @@ import SettingsForm from "./settings-form";
 import ApiKeysPanel from "./api-keys-panel";
 import { signPrivateObject } from "@/lib/storage";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { getEffectiveAccountEntitlements } from "@/lib/entitlements";
 
 export default async function Settings() {
   const { supabase, user } = await requireUser();
@@ -22,8 +23,8 @@ export default async function Settings() {
   }
   const logoPath=data?.brand_logo_path;
   if(logoPath?.startsWith(`${user.id}/qr/`)||logoPath?.startsWith(`r2:${user.id}/qr/`)){try{brandLogoUrl=await signPrivateObject(logoPath,"previews",300)}catch{brandLogoUrl=null}}
-  const admin=createAdminClient();
-  const {data:plan}=data?.plan?await admin.from("subscription_plans").select("custom_branding,api_access").eq("plan_key",data.plan).maybeSingle():{data:null};
+  const admin = createAdminClient();
+  const { plan } = await getEffectiveAccountEntitlements(admin, user.id);
 
   return (
     <main className="content">

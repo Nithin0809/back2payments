@@ -18,11 +18,14 @@ export async function POST(req: Request) {
   const admin = createAdminClient();
   const { data: link } = await admin
     .from("delivery_links")
-    .select("id,project_id,projects!inner(id,status,owner_id,payment_requests(id,status))")
+    .select("id,project_id,expires_at,projects!inner(id,status,owner_id,payment_requests(id,status))")
     .eq("token_hash", tokenHash(body.data.token))
     .eq("is_active", true)
     .maybeSingle();
   if (!link) return NextResponse.json({ error: "This delivery link is unavailable." }, { status: 404 });
+  if (link.expires_at && new Date(link.expires_at).getTime() <= Date.now()) {
+    return NextResponse.json({ error: "This delivery link has expired." }, { status: 410 });
+  }
 
   const project = link.projects as unknown as {
     id: string;

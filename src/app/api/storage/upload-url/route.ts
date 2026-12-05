@@ -64,8 +64,9 @@ export async function POST(req: Request) {
 
   const random = randomUUID();
   const extension = input.name.split(".").pop()?.replace(/[^a-zA-Z0-9]/g, "").toLowerCase() || "bin";
+  const previewExt = input.content_type === "video/webm" ? "webm" : input.content_type === "video/mp4" ? "mp4" : input.content_type === "image/png" ? "png" : input.content_type === "image/webp" ? "webp" : "jpg";
   const relative = input.purpose === "qr" ? `${user.id}/qr/${random}.${extension}`
-    : `${user.id}/${input.project_id}/${random}-${input.purpose === "preview" ? "preview.jpg" : input.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+    : `${user.id}/${input.project_id}/${random}-${input.purpose === "preview" ? `preview.${previewExt}` : input.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
 
   if (!isR2Configured()) {
     if (input.purpose === "original" && input.size_bytes > 250 * 1024 * 1024) return NextResponse.json({ error: "Files over 250 MB require Cloudflare R2 multipart uploads. Configure R2 before uploading this file." }, { status: 503 });

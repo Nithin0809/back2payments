@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { getRazorpayPlanId, PAID_PLANS, razorpayRequest } from "@/lib/subscriptions/razorpay";
+import { getPaidPlanConfig, razorpayRequest } from "@/lib/subscriptions/razorpay";
 
 const requestSchema = z.object({ plan_key: z.enum(["starter", "pro"]) });
 
@@ -14,19 +14,17 @@ export async function POST(request: Request) {
   if (!parsed.success) return NextResponse.json({ error: "Choose a valid paid plan." }, { status: 400 });
 
   const admin = createAdminClient();
-  const [{ data: current }, { data: profile }, { data: nextPlan }] = await Promise.all([
+  const [{ data: current }, { data: profile }, targetPlan] = await Promise.all([
     admin.from("freelancer_subscriptions").select("id,plan_key,status,provider,provider_subscription_id,monthly_price_inr,cancel_at_period_end,pending_plan_key")
       .eq("user_id", user.id).eq("status", "active").eq("provider", "razorpay").order("created_at", { ascending: false }).limit(1).maybeSingle(),
     admin.from("freelancer_profiles").select("plan,subscription_expiry").eq("user_id", user.id).maybeSingle(),
-    admin.from("subscription_plans").select("plan_key,is_active,is_custom")
-      .eq("plan_key", parsed.data.plan_key).maybeSingle(),
+    getPaidPlanConfig(admin, parsed.data.plan_key),
   ]);
-  const nextPlanId = getRazorpayPlanId(parsed.data.plan_key);
-  const targetPlan = PAID_PLANS[parsed.data.plan_key];
-  if (!profile || !current?.provider_subscription_id || !nextPlan?.is_active || nextPlan.is_custom || !nextPlanId) {
+  const nextPlanId = targetPlan?.razorpayPlanId || null;
+  if (!profile || !current?.provider_subscription_id || !targetPlan || !nextPlanId) {
     return NextResponse.json({ error: "A live paid subscription and configured Razorpay plan are required to schedule a plan change." }, { status: 409 });
   }
-  if (profile.plan === nextPlan.plan_key) return NextResponse.json({ error: "This is already your current plan." }, { status: 409 });
+  if (profile.plan === targetPlan.planKey) return NextResponse.json({ error: "This is already your current plan." }, { status: 409 });
   if (current.pending_plan_key) return NextResponse.json({ error: "A plan change is already scheduled. Cancel it before scheduling another change." }, { status: 409 });
   if (targetPlan.monthlyPriceInr >= Number(current.monthly_price_inr)) {
     return NextResponse.json({ error: "This option is not a downgrade. Choose it through the regular checkout flow." }, { status: 409 });
@@ -47,7 +45,7 @@ export async function POST(request: Request) {
   const providerDate = Number(providerData?.schedule_change_at);
   const effectiveAt = Number.isFinite(providerDate) && providerDate > 0 ? new Date(providerDate * 1000).toISOString() : profile.subscription_expiry || null;
   const { error } = await admin.from("freelancer_subscriptions").update({
-    pending_plan_key: nextPlan.plan_key,
+    pending_plan_key: targetPlan.planKey,
     pending_monthly_price_inr: targetPlan.monthlyPriceInr,
     pending_storage_limit: targetPlan.storageLimitBytes,
     pending_razorpay_plan_id: nextPlanId,
@@ -60,5 +58,5 @@ export async function POST(request: Request) {
     console.error("[subscriptions/change] Provider accepted schedule but local record failed:", error.message);
     return NextResponse.json({ error: rolledBack ? "Could not save the change, so Pay2Unlock cancelled the provider schedule. Your current plan remains unchanged." : "Razorpay accepted the change, but Pay2Unlock could not save or cancel it. Contact support before making another subscription change." }, { status: 500 });
   }
-  return NextResponse.json({ ok: true, plan_key: nextPlan.plan_key, scheduled_change_at: effectiveAt });
+  return NextResponse.json({ ok: true, plan_key: targetPlan.planKey, scheduled_change_at: effectiveAt });
 }

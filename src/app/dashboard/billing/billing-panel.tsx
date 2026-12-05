@@ -146,9 +146,31 @@ export default function BillingPanel({
   const percentage = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
   const overLimit = used > limit;
   const nearLimit = percentage >= 80;
+  const pendingChange = useMemo(() => subscriptions.find((item) => item.status === "active" && Boolean(item.pending_plan_key)), [subscriptions]);
   const selectedPlan = useMemo(() => plans.find((plan) => plan.plan_key === selectedKey), [plans, selectedKey]);
   const activePlan = plans.find((plan) => plan.plan_key === currentPlan);
-  const isDowngrade = Boolean(selectedPlan?.monthly_price_inr !== null && selectedPlan?.monthly_price_inr !== undefined && activePlan?.monthly_price_inr !== null && activePlan?.monthly_price_inr !== undefined && selectedPlan.monthly_price_inr < activePlan.monthly_price_inr);
+  const isDowngrade = Boolean(
+    currentStatus === "active" &&
+    selectedPlan?.monthly_price_inr !== null &&
+    selectedPlan?.monthly_price_inr !== undefined &&
+    activePlan?.monthly_price_inr !== null &&
+    activePlan?.monthly_price_inr !== undefined &&
+    selectedPlan.monthly_price_inr < activePlan.monthly_price_inr,
+  );
+
+  async function waitForWebhookActivation(targetPlanKey: string, targetPlanName: string) {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      const statusResponse = await fetch("/api/subscriptions/status", { cache: "no-store" });
+      const statusData = await statusResponse.json().catch(() => null);
+      if (statusResponse.ok && statusData?.profile?.plan === targetPlanKey && statusData?.profile?.subscription_status === "active") {
+        setSuccess(`${targetPlanName} plan is now active.`);
+        router.refresh();
+        return;
+      }
+    }
+    router.refresh();
+  }
   async function startCheckout() {
     if (!selectedPlan) return;
     setBusy(true);
@@ -206,9 +228,10 @@ export default function BillingPanel({
               setError(verified.error || "Checkout completed, but the receipt could not be verified. Contact support before paying again.");
               return;
             }
-            setSuccess("Razorpay returned a valid payment receipt. Your plan activates as soon as the signed payment webhook is verified.");
+            setSuccess("Razorpay returned a valid payment receipt. Waiting for the signed payment webhook to activate your plan…");
             setSelectedKey("");
             router.refresh();
+            void waitForWebhookActivation(selectedPlan.plan_key, selectedPlan.name);
           } catch {
             setBusy(false);
             setError("Checkout returned successfully, but Pay2Unlock could not verify the receipt right now. Check your billing page before retrying.");
@@ -253,7 +276,7 @@ export default function BillingPanel({
       {loadError && <div className="alert" role="alert">{loadError}</div>}
       {error && <div className="alert" role="alert">{error}</div>}
       {success && <div className="notice billing-success" role="status"><Check size={16} />{success}</div>}
-      {subscriptions.find((item) => item.pending_plan_key) && <div className="billing-warning"><Clock3 size={16} />Plan change to {subscriptions.find((item) => item.pending_plan_key)?.pending_plan_key} is scheduled for {displayDate(subscriptions.find((item) => item.pending_plan_key)?.scheduled_change_at || null)}. Your current entitlements stay active until the verified billing change.<button type="button" className="btn btn-sm" disabled={busy} onClick={undoScheduledChange}>Undo change</button></div>}
+      {pendingChange && <div className="billing-warning"><Clock3 size={16} />Plan change to {pendingChange.pending_plan_key} is scheduled for {displayDate(pendingChange.scheduled_change_at || null)}. Your current entitlements stay active until the verified billing change.<button type="button" className="btn btn-sm" disabled={busy} onClick={undoScheduledChange}>Undo change</button></div>}
 
       <section className="panel storage-panel">
         <div className="billing-section-heading">
@@ -270,13 +293,16 @@ export default function BillingPanel({
         {currentStatus === "expired" && (
           <div className="billing-warning is-over"><Clock3 size={16} /> Your subscription is inactive. New uploads are paused. Existing files remain stored; Pay2Unlock does not delete them automatically.</div>
         )}
+        {currentPlan !== "free" && currentStatus === "pending" && (
+          <div className="billing-warning is-over"><Clock3 size={16} /> A recurring subscription charge needs attention ({profile?.payment_status === "failed" ? "payment failed" : "pending"}). New uploads and paid features are paused during the 7-day recovery period until {displayDate(profile?.subscription_grace_expires_at || null)}. Existing files remain stored.</div>
+        )}
         <div className="storage-meta">
           <span>Subscription status <b className="pill" style={statusStyle(currentStatus)}>{currentStatus}</b></span>
           <span>Started {displayDate(profile?.subscription_started_at || null)}</span>
           <span>Expires {displayDate(profile?.subscription_expiry || null)}</span>
           <span>Payment {currentPlan === "free" && profile?.payment_status === "not_required" ? "not required" : profile?.payment_status || "not required"}</span>
         </div>
-        {currentPlan!=="free"&&(profile?.subscription_cancel_at_period_end?<div className="billing-warning">Your paid plan will end after the current billing period.</div>:<button className="btn" disabled={busy} onClick={cancelPaidPlan}>Cancel paid plan at period end</button>)}
+        {currentPlan!=="free"&&(profile?.subscription_cancel_at_period_end?<div className="billing-warning">Your paid plan is scheduled to cancel at the end of the current billing period ({displayDate(profile?.subscription_expiry || null)}).</div>:<button className="btn" disabled={busy} onClick={cancelPaidPlan}>Cancel paid plan at period end</button>)}
       </section>
 
       <section className="billing-plans-section">

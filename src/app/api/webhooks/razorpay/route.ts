@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { getRazorpayPlanId, PAID_PLANS, razorpayRequest } from "@/lib/subscriptions/razorpay";
+import { getPaidPlanConfig, razorpayRequest } from "@/lib/subscriptions/razorpay";
 
 export const runtime = "nodejs";
 
@@ -62,10 +62,8 @@ export async function POST(request: Request) {
       await markEventFailed(admin, eventId);
       return NextResponse.json({ error: "Charge does not match a pending Pay2Unlock subscription." }, { status: 400 });
     }
-    const plan = chargedPlanKey === "starter" ? PAID_PLANS.starter : chargedPlanKey === "pro" ? PAID_PLANS.pro : null;
-    const expectedRazorpayPlanId = chargedPlanKey === "starter" || chargedPlanKey === "pro" ? getRazorpayPlanId(chargedPlanKey) : null;
-    const { data: planRow } = await admin.from("subscription_plans").select("is_active").eq("plan_key", chargedPlanKey).maybeSingle();
-    if (!plan || !planRow?.is_active || !expectedRazorpayPlanId || remoteSubscription?.plan_id !== expectedRazorpayPlanId) {
+    const plan = chargedPlanKey === "starter" || chargedPlanKey === "pro" ? await getPaidPlanConfig(admin, chargedPlanKey) : null;
+    if (!plan || !plan.razorpayPlanId || remoteSubscription?.plan_id !== plan.razorpayPlanId) {
       await markEventFailed(admin, eventId);
       return NextResponse.json({ error: "Razorpay plan does not match the active Pay2Unlock plan configuration." }, { status: 400 });
     }
@@ -121,25 +119,27 @@ export async function POST(request: Request) {
     const {error:profileError}=await admin.from("freelancer_profiles").update({ subscription_status: "pending", subscription_grace_expires_at: grace, payment_status: "failed", updated_at: new Date().toISOString() }).eq("user_id", subscription.user_id);
     if(subError||profileError)return NextResponse.json({error:"Could not record the halted subscription. Razorpay will retry this event."},{status:500});
   } else if ((event.event === "subscription.cancelled" || event.event === "subscription.completed") && subscription) {
-    const {data:profile,error:profileLookupError}=await admin.from("freelancer_profiles").select("plan").eq("user_id",subscription.user_id).maybeSingle();
-    if(profileLookupError)return NextResponse.json({error:"Could not verify the account's current plan."},{status:500});
-    // A delayed cancellation webhook from an old plan must not downgrade a newer active plan.
-    if(profile?.plan===subscription.plan_key&&subscription.status==="active"){
-      const {error}=await admin.rpc("activate_free_subscription", { p_user_id: subscription.user_id });
-      if(error)return NextResponse.json({error:"Could not apply the cancellation. Razorpay will retry this event."},{status:500});
-      if (event.event === "subscription.completed") {
-        const { error: completedError } = await admin.from("freelancer_subscriptions").update({ status: "completed", last_provider_event_at: eventCreatedAt || new Date().toISOString(), updated_at: new Date().toISOString() }).eq("id", subscription.id);
-        if (completedError) return NextResponse.json({ error: "Could not record the completed subscription." }, { status: 500 });
-      }
-    } else {
-      const terminalStatus = event.event === "subscription.completed" ? "completed" : "cancelled";
-      const {error}=await admin.from("freelancer_subscriptions").update({status:terminalStatus,last_provider_event_at:eventCreatedAt || new Date().toISOString(),updated_at:new Date().toISOString()}).eq("id",subscription.id);
-      if(error)return NextResponse.json({error:"Could not record the older subscription cancellation."},{status:500});
-      if (event.event === "subscription.completed" && profile?.plan === subscription.plan_key) {
-        const { error: freeError } = await admin.rpc("activate_free_subscription", { p_user_id: subscription.user_id });
-        if (freeError) return NextResponse.json({ error: "The completed subscription was recorded, but the Free plan could not be applied." }, { status: 500 });
-      }
+    const [{ data: profile, error: profileLookupError }, { data: otherActive, error: activeLookupError }] = await Promise.all([
+      admin.from("freelancer_profiles").select("plan").eq("user_id", subscription.user_id).maybeSingle(),
+      admin.from("freelancer_subscriptions").select("id").eq("user_id", subscription.user_id).eq("status", "active").neq("id", subscription.id).limit(1).maybeSingle(),
+    ]);
+    if (profileLookupError || activeLookupError) return NextResponse.json({ error: "Could not verify the account's current plan." }, { status: 500 });
+    const eventTime = eventCreatedAt || new Date().toISOString();
+    const terminalStatus = event.event === "subscription.completed" ? "completed" : "cancelled";
+    // A delayed cancellation webhook from an old/superseded plan must not downgrade a newer active plan.
+    const isCurrentSubscription =
+      !otherActive &&
+      profile?.plan === subscription.plan_key &&
+      (subscription.status === "active" || subscription.status === "past_due");
+    if (isCurrentSubscription) {
+      const { error } = await admin.rpc("activate_free_subscription", { p_user_id: subscription.user_id });
+      if (error) return NextResponse.json({ error: "Could not apply the cancellation. Razorpay will retry this event." }, { status: 500 });
     }
+    const { error: terminalError } = await admin
+      .from("freelancer_subscriptions")
+      .update({ status: terminalStatus, last_provider_event_at: eventTime, updated_at: new Date().toISOString() })
+      .eq("id", subscription.id);
+    if (terminalError) return NextResponse.json({ error: "Could not record the subscription status update." }, { status: 500 });
   } else if (event.event === "subscription.pending" && subscription) {
     const {error}=await admin.from("freelancer_subscriptions").update({ status: "past_due", failure_count: Number(subscription.failure_count || 0) + 1, last_provider_event_at:eventCreatedAt || new Date().toISOString(), updated_at: new Date().toISOString() }).eq("id", subscription.id);
     if(error)return NextResponse.json({error:"Could not record the pending subscription. Razorpay will retry this event."},{status:500});

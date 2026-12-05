@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
+import { getEffectiveAccountEntitlements } from "@/lib/entitlements";
 import { deleteR2Key, headR2Object, isR2Path, promoteR2Object, readR2Prefix, removeStoredObject } from "@/lib/storage";
 
 const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
@@ -32,13 +33,12 @@ export async function PUT(req: Request) {
   const validPath = (path: string) => !path || ((path.startsWith(`${user.id}/qr/`) || path.startsWith(`r2:${user.id}/qr/`)) && /\.(jpg|jpeg|png|webp)$/i.test(path));
   if (!validPath(qrPath) || !validPath(logoPath)) return NextResponse.json({ error: "Choose a private image uploaded to your account." }, { status: 400 });
   const admin = createAdminClient();
-  const [{ data: oldProfile }, { data: profile }] = await Promise.all([
+  const [{ data: oldProfile }, { plan }] = await Promise.all([
     admin.from("freelancer_profiles").select("upi_qr_url,brand_logo_path,brand_name,brand_color").eq("user_id", user.id).maybeSingle(),
-    admin.from("freelancer_profiles").select("plan").eq("user_id", user.id).maybeSingle(),
+    getEffectiveAccountEntitlements(admin, user.id),
   ]);
-  const { data: plan } = profile ? await admin.from("subscription_plans").select("custom_branding").eq("plan_key", profile.plan).maybeSingle() : { data: null };
   const attemptingNewBranding = (logoPath && logoPath !== oldProfile?.brand_logo_path) || (body.data.brand_name && body.data.brand_name !== oldProfile?.brand_name) || (body.data.brand_color && body.data.brand_color !== oldProfile?.brand_color);
-  if (attemptingNewBranding && !plan?.custom_branding) return NextResponse.json({ error: "Custom branding and logo require Pro or Business." }, { status: 403 });
+  if (attemptingNewBranding && !plan?.custom_branding) return NextResponse.json({ error: "Custom branding and logo require an active Pro or Business plan." }, { status: 403 });
 
   const newlyFinalized: string[] = [];
   for (const [path, oldPath, label] of [[qrPath, oldProfile?.upi_qr_url || "", "QR image"], [logoPath, oldProfile?.brand_logo_path || "", "brand logo"]] as const) {

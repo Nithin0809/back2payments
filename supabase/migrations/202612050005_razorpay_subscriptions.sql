@@ -32,8 +32,13 @@ create table if not exists public.razorpay_webhook_events (
   payload jsonb not null,
   event_created_at timestamptz,
   processed_at timestamptz,
-  received_at timestamptz not null default now()
+  received_at timestamptz not null default now(),
+  created_at timestamptz not null default now()
 );
+alter table public.razorpay_webhook_events
+  add column if not exists event_created_at timestamptz,
+  add column if not exists received_at timestamptz not null default now(),
+  add column if not exists created_at timestamptz not null default now();
 alter table public.razorpay_webhook_events enable row level security;
 revoke all on public.razorpay_webhook_events from public,anon,authenticated;
 grant select,insert,update on public.razorpay_webhook_events to service_role;

@@ -20,11 +20,17 @@ alter table public.subscription_plans
   add column if not exists entitlement_config jsonb not null default '{}'::jsonb;
 
 alter table public.subscription_plans
+  drop constraint if exists subscription_plans_max_file_size_check,
   add constraint subscription_plans_max_file_size_check check (max_file_size_bytes is null or max_file_size_bytes > 0),
+  drop constraint if exists subscription_plans_monthly_delivery_check,
   add constraint subscription_plans_monthly_delivery_check check (monthly_delivery_limit is null or monthly_delivery_limit >= 0),
+  drop constraint if exists subscription_plans_active_delivery_check,
   add constraint subscription_plans_active_delivery_check check (active_delivery_limit is null or active_delivery_limit >= 0),
+  drop constraint if exists subscription_plans_expiry_check,
   add constraint subscription_plans_expiry_check check (max_link_expiry_days is null or max_link_expiry_days > 0),
+  drop constraint if exists subscription_plans_preview_tier_check,
   add constraint subscription_plans_preview_tier_check check (preview_tier in ('basic','advanced')),
+  drop constraint if exists subscription_plans_analytics_tier_check,
   add constraint subscription_plans_analytics_tier_check check (analytics_tier in ('basic','detailed','advanced'));
 
 update public.subscription_plans set
@@ -54,6 +60,7 @@ alter table public.freelancer_profiles
   add column if not exists brand_name text,
   add column if not exists brand_logo_path text,
   add column if not exists brand_color text;
+alter table public.freelancer_profiles drop constraint if exists freelancer_profiles_brand_color_check;
 alter table public.freelancer_profiles add constraint freelancer_profiles_brand_color_check
   check (brand_color is null or brand_color ~ '^#[0-9A-Fa-f]{6}$');
 grant update(brand_name,brand_logo_path,brand_color) on public.freelancer_profiles to authenticated;
@@ -100,6 +107,7 @@ create table if not exists public.subscription_payment_events (
   created_at timestamptz not null default now()
 );
 alter table public.subscription_payment_events enable row level security;
+drop policy if exists "freelancers read own subscription charges" on public.subscription_payment_events;
 create policy "freelancers read own subscription charges" on public.subscription_payment_events
   for select to authenticated using (user_id=auth.uid());
 revoke insert,update,delete on public.subscription_payment_events from anon,authenticated;
@@ -129,6 +137,7 @@ alter table public.downloads
   add column if not exists completed_at timestamptz,
   add column if not exists bytes_sent bigint not null default 0,
   add column if not exists failure_reason text;
+alter table public.downloads drop constraint if exists downloads_status_check;
 alter table public.downloads add constraint downloads_status_check check (status in ('authorized','started','completed','interrupted','partial','failed'));
 create index if not exists downloads_project_completed on public.downloads(project_id,completed_at desc) where status='completed';
 
@@ -146,23 +155,27 @@ create table if not exists public.payment_reminders (
 );
 create index if not exists payment_reminders_due on public.payment_reminders(scheduled_for) where status='queued';
 alter table public.payment_reminders enable row level security;
+drop policy if exists "owners read own reminders" on public.payment_reminders;
 create policy "owners read own reminders" on public.payment_reminders for select to authenticated using (owner_id=auth.uid());
 revoke insert,update,delete on public.payment_reminders from anon,authenticated;
 grant select on public.payment_reminders to authenticated;
 
 -- Sensitive records are written only after the authenticated routes validate plan and ownership.
 drop policy if exists "owners manage projects" on public.projects;
+drop policy if exists "owners read projects" on public.projects;
 create policy "owners read projects" on public.projects for select to authenticated using(owner_id=auth.uid());
 revoke insert,update,delete on public.projects from authenticated;
 grant select on public.projects to authenticated;
 
 drop policy if exists "owners manage files" on public.files;
+drop policy if exists "owners read files" on public.files;
 create policy "owners read files" on public.files for select to authenticated using(owner_id=auth.uid());
 revoke insert,update,delete on public.files from authenticated;
 grant select on public.files to authenticated;
 grant select,insert on public.files to service_role;
 
 drop policy if exists "owners manage previews" on public.previews;
+drop policy if exists "owners read previews" on public.previews;
 create policy "owners read previews" on public.previews for select to authenticated using(exists(select 1 from public.files f where f.id=file_id and f.owner_id=auth.uid()));
 revoke insert,update,delete on public.previews from authenticated;
 grant select on public.previews to authenticated;
@@ -173,6 +186,7 @@ revoke insert,update,delete on public.delivery_links from authenticated;
 grant select on public.delivery_links to authenticated;
 
 drop policy if exists "owners manage payment requests" on public.payment_requests;
+drop policy if exists "owners read payment requests" on public.payment_requests;
 create policy "owners read payment requests" on public.payment_requests for select to authenticated using(exists(select 1 from public.projects p where p.id=project_id and p.owner_id=auth.uid()));
 revoke insert,update,delete on public.payment_requests from authenticated;
 grant select on public.payment_requests to authenticated;
@@ -197,6 +211,7 @@ create table if not exists public.api_keys (
 );
 create index if not exists api_keys_user_active on public.api_keys(user_id,created_at desc) where revoked_at is null;
 alter table public.api_keys enable row level security;
+drop policy if exists "business users read own api keys" on public.api_keys;
 create policy "business users read own api keys" on public.api_keys for select to authenticated using(user_id=auth.uid());
 revoke insert,update,delete on public.api_keys from anon,authenticated;
 grant select on public.api_keys to authenticated;
@@ -217,7 +232,7 @@ begin
         (expires_at<=now() or grace_expires_at<=now());
     update public.freelancer_profiles set plan='free',storage_limit=v_free_limit,subscription_status='expired',
       subscription_grace_expires_at=coalesce(subscription_grace_expires_at,subscription_expiry+interval '7 days'),
-      payment_status='failed',updated_at=now() where user_id=p_user_id;
+      subscription_cancel_at_period_end=false,payment_status='failed',updated_at=now() where user_id=p_user_id;
     v_expired:=true;
   end if;
   return v_expired;
@@ -262,6 +277,7 @@ create index if not exists business_team_member_user on public.business_team_mem
 create unique index if not exists business_team_one_active_workspace_per_member
   on public.business_team_members(member_user_id) where status='active';
 alter table public.business_team_members enable row level security;
+drop policy if exists "team owner and member can read their membership" on public.business_team_members;
 create policy "team owner and member can read their membership" on public.business_team_members for select to authenticated
   using (owner_id=auth.uid() or member_user_id=auth.uid());
 revoke insert,update,delete on public.business_team_members from anon,authenticated;
@@ -279,6 +295,7 @@ create table if not exists public.business_team_activity (
 );
 create index if not exists business_team_activity_owner_time on public.business_team_activity(owner_id,created_at desc);
 alter table public.business_team_activity enable row level security;
+drop policy if exists "team members read workspace activity" on public.business_team_activity;
 create policy "team members read workspace activity" on public.business_team_activity for select to authenticated
   using (owner_id=auth.uid() or exists(select 1 from public.business_team_members m where m.owner_id=business_team_activity.owner_id and m.member_user_id=auth.uid() and m.status='active'));
 revoke insert,update,delete on public.business_team_activity from anon,authenticated;
@@ -312,6 +329,7 @@ create table if not exists public.support_requests (
 );
 create index if not exists support_requests_user_time on public.support_requests(user_id,created_at desc);
 alter table public.support_requests enable row level security;
+drop policy if exists "users read own support requests" on public.support_requests;
 create policy "users read own support requests" on public.support_requests for select to authenticated using(user_id=auth.uid());
 revoke insert,update,delete on public.support_requests from anon,authenticated;
 grant select on public.support_requests to authenticated;
@@ -327,6 +345,7 @@ create table if not exists public.client_activity_events (
 );
 create index if not exists client_activity_project_time on public.client_activity_events(project_id,created_at desc);
 alter table public.client_activity_events enable row level security;
+drop policy if exists "owners read client activity" on public.client_activity_events;
 create policy "owners read client activity" on public.client_activity_events for select to authenticated
   using (exists(select 1 from public.projects p where p.id=project_id and p.owner_id=auth.uid()));
 revoke insert,update,delete on public.client_activity_events from anon,authenticated;
@@ -361,7 +380,7 @@ begin
     then raise exception 'PAY2UNLOCK_SUBSCRIPTION_EXPIRED'; end if;
   if p_purpose='original' and (v_max_file is null or p_expected_bytes>v_max_file) then raise exception 'PAY2UNLOCK_FILE_SIZE_LIMIT'; end if;
   delete from public.r2_storage_upload_reservations where expires_at <= now();
-  select coalesce((select sum(coalesce(nullif(metadata->>'size','')::bigint,0)) from storage.objects where bucket_id in ('originals','previews') and name like p_user_id::text || '/%'),0)
+  select coalesce((select sum(coalesce(public.pay2unlock_storage_object_size(metadata),0)) from storage.objects where bucket_id in ('originals','previews') and name like p_user_id::text || '/%'),0)
     + coalesce((select sum(size_bytes) from public.r2_storage_objects where owner_id=p_user_id),0)
     + coalesce((select sum(expected_bytes) from public.r2_storage_upload_reservations where owner_id=p_user_id and expires_at>now()),0)
     into v_used;
@@ -378,7 +397,7 @@ declare v_user_id uuid; v_limit bigint; v_used bigint; v_new_size bigint; v_plan
 begin
   if new.bucket_id not in ('originals','previews') then return new; end if;
   v_user_id:=public.pay2unlock_storage_owner(new.name); if v_user_id is null then return new; end if;
-  v_new_size:=nullif(new.metadata->>'size','')::bigint;
+  v_new_size:=public.pay2unlock_storage_object_size(new.metadata);
   if v_new_size is null or v_new_size<0 then raise exception using errcode='P0001',message='PAY2UNLOCK_STORAGE_SIZE_UNAVAILABLE'; end if;
   perform pg_advisory_xact_lock(hashtextextended(v_user_id::text,710241));
   select f.plan,f.storage_limit,p.max_file_size_bytes into v_plan,v_limit,v_max_file
@@ -388,12 +407,12 @@ begin
   if exists(select 1 from public.freelancer_profiles where user_id=v_user_id and
     (subscription_status<>'active' or (subscription_expiry is not null and subscription_expiry<=now())))
     then raise exception using errcode='P0001',message='PAY2UNLOCK_SUBSCRIPTION_EXPIRED'; end if;
-  if new.bucket_id='originals' and v_new_size>v_max_file then raise exception using errcode='P0001',message='PAY2UNLOCK_FILE_SIZE_LIMIT'; end if;
-  select coalesce((select sum(coalesce(nullif(metadata->>'size','')::bigint,0)) from storage.objects where bucket_id in ('originals','previews') and name like v_user_id::text || '/%'),0)
+  if new.bucket_id='originals' and (v_max_file is null or v_new_size>v_max_file) then raise exception using errcode='P0001',message='PAY2UNLOCK_FILE_SIZE_LIMIT'; end if;
+  select coalesce((select sum(coalesce(public.pay2unlock_storage_object_size(metadata),0)) from storage.objects where bucket_id in ('originals','previews') and name like v_user_id::text || '/%'),0)
     + coalesce((select sum(size_bytes) from public.r2_storage_objects where owner_id=v_user_id),0)
     + coalesce((select sum(expected_bytes) from public.r2_storage_upload_reservations where owner_id=v_user_id and expires_at>now()),0)
     into v_used;
-  if tg_op='UPDATE' then v_used:=greatest(0,v_used-coalesce(nullif(old.metadata->>'size','')::bigint,0)); end if;
+  if tg_op='UPDATE' then v_used:=greatest(0,v_used-coalesce(public.pay2unlock_storage_object_size(old.metadata),0)); end if;
   if v_limit is null or v_used+v_new_size>v_limit then raise exception using errcode='P0001',message='PAY2UNLOCK_QUOTA_EXCEEDED'; end if;
   return new;
 end; $$;

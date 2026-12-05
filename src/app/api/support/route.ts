@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { getEffectiveAccountEntitlements } from "@/lib/entitlements";
 
 const schema = z.object({ subject: z.string().trim().min(4).max(120), message: z.string().trim().min(10).max(5000) });
 
@@ -23,9 +24,7 @@ export async function POST(request: Request) {
   const parsed = schema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "Enter a subject and a message of at least 10 characters." }, { status: 400 });
   const admin = createAdminClient();
-  const { data: profile } = await admin.from("freelancer_profiles").select("plan").eq("user_id", user.id).maybeSingle();
-  const planKey = profile?.plan || "free";
-  const { data: plan } = await admin.from("subscription_plans").select("priority_support").eq("plan_key", planKey).maybeSingle();
+  const { effectivePlanKey: planKey, plan } = await getEffectiveAccountEntitlements(admin, user.id);
   const { data: ticket, error } = await admin.from("support_requests").insert({
     user_id: user.id, email: user.email, plan_key: planKey, priority: Boolean(plan?.priority_support),
     subject: parsed.data.subject, message: parsed.data.message, status: "open",

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { matchesFileSignature } from "@/lib/security";
+import { getEffectiveAccountEntitlements } from "@/lib/entitlements";
 import { deleteR2Key, headR2Object, isR2Path, promoteR2Object, readR2Prefix, removeStoredObject } from "@/lib/storage";
 
 const schema = z.object({ project_id: z.string().uuid(), storage_path: z.string().min(1).max(500), name: z.string().min(1).max(255), mime_type: z.string().max(100), size_bytes: z.number().int().positive().max(5_000_000_000), sort_order: z.number().int().min(0).max(24) });
@@ -33,9 +34,9 @@ export async function POST(req: Request) {
   const { data: project } = await supabase.from("projects").select("id").eq("id", f.project_id).eq("owner_id", user.id).maybeSingle();
   if (!project) return NextResponse.json({ error: "Delivery not found." }, { status: 404 });
   const admin = createAdminClient();
-  const { data: profile } = await admin.from("freelancer_profiles").select("plan,subscription_status,subscription_expiry").eq("user_id", user.id).maybeSingle();
-  const { data: plan } = profile ? await admin.from("subscription_plans").select("max_file_size_bytes").eq("plan_key", profile.plan).eq("is_active", true).maybeSingle() : { data: null };
-  if (!profile || !plan?.max_file_size_bytes || f.size_bytes > Number(plan.max_file_size_bytes)) return NextResponse.json({ error: "This file exceeds the maximum file size for your plan." }, { status: 413 });
+  const { profile, active, plan } = await getEffectiveAccountEntitlements(admin, user.id);
+  if (!profile || !active) return NextResponse.json({ error: "PAY2UNLOCK_SUBSCRIPTION_EXPIRED" }, { status: 403 });
+  if (!plan?.max_file_size_bytes || f.size_bytes > Number(plan.max_file_size_bytes)) return NextResponse.json({ error: "This file exceeds the maximum file size for your plan." }, { status: 413 });
 
   if (isR2Path(f.storage_path)) {
     const { data: reservation } = await admin.from("r2_storage_upload_reservations")

@@ -60,7 +60,7 @@ export default async function PricingPage() {
           </div>
         )}
         {isPreview && <p className="pricing-preview-note" role="status">Development preview: sample plans are shown because the billing database is not connected locally.</p>}
-        <div className="notice public-pricing-note">Subscription payments use manual UPI reference review. A plan activates only after Pay2Unlock admin verification; screenshots are not accepted as proof. Project payments from clients stay separate and go directly to the freelancer.</div>
+        <div className="notice public-pricing-note">Storage subscriptions are billed monthly via Razorpay Checkout and activate only after a verified Razorpay charge webhook. Client project payments stay separate: they go directly to the freelancer’s UPI account and are verified manually by the freelancer.</div>
       </section>
       <MarketingFooter />
     </main>

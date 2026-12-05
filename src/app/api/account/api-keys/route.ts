@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { getEffectiveAccountEntitlements } from "@/lib/entitlements";
 import { newToken, tokenHash } from "@/lib/security";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
@@ -9,9 +10,8 @@ async function authorize() {
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return { error: NextResponse.json({ error: "Sign in required." }, { status: 401 }) };
   const admin = createAdminClient();
-  const { data: profile } = await admin.from("freelancer_profiles").select("plan").eq("user_id", user.id).maybeSingle();
-  const { data: plan } = profile ? await admin.from("subscription_plans").select("api_access").eq("plan_key", profile.plan).maybeSingle() : { data: null };
-  if (!plan?.api_access) return { error: NextResponse.json({ error: "API access is available on the Business plan." }, { status: 403 }) };
+  const { plan } = await getEffectiveAccountEntitlements(admin, user.id);
+  if (!plan?.api_access) return { error: NextResponse.json({ error: "API access is available on an active Business plan." }, { status: 403 }) };
   return { user, admin };
 }
 

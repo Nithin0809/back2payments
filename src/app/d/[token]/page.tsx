@@ -6,6 +6,7 @@ import PaymentPanel from "./payment-panel";
 import { asArray, formatMoney } from "@/lib/utils";
 import { tokenHash } from "@/lib/security";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isSubscriptionActive } from "@/lib/entitlements";
 import { signPrivateObject } from "@/lib/storage";
 import { SUPPORT_EMAIL } from "@/components/public-site";
 
@@ -61,7 +62,7 @@ export default async function ClientDelivery({
 
   const { data: profile } = await admin
     .from("freelancer_profiles")
-    .select("upi_id,upi_qr_url,display_name,plan,brand_name,brand_logo_path,brand_color")
+    .select("upi_id,upi_qr_url,display_name,plan,subscription_status,subscription_expiry,brand_name,brand_logo_path,brand_color")
     .eq("user_id", project.owner_id)
     .maybeSingle();
 
@@ -71,7 +72,8 @@ export default async function ClientDelivery({
   if (qrPath?.startsWith(`${project.owner_id}/qr/`) || qrPath?.startsWith(`r2:${project.owner_id}/qr/`)) {
     try { qrImageUrl = await signPrivateObject(qrPath, "previews", 300); } catch { qrImageUrl = null; }
   }
-  const {data:brandingPlan}=profile?.plan?await admin.from("subscription_plans").select("remove_branding,custom_branding").eq("plan_key",profile.plan).maybeSingle():{data:null};
+  const effectiveBrandingPlan = isSubscriptionActive(profile) ? profile!.plan : "free";
+  const { data: brandingPlan } = await admin.from("subscription_plans").select("remove_branding,custom_branding").eq("plan_key", effectiveBrandingPlan).maybeSingle();
   const logoPath=profile?.brand_logo_path;
   if(brandingPlan?.custom_branding&&(logoPath?.startsWith(`${project.owner_id}/qr/`)||logoPath?.startsWith(`r2:${project.owner_id}/qr/`))){try{brandLogoUrl=await signPrivateObject(logoPath,"previews",90)}catch{brandLogoUrl=null}}
   const brandName=brandingPlan?.custom_branding?(profile?.brand_name||profile?.display_name||"Your freelancer"):profile?.display_name||"Your freelancer";
